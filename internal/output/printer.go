@@ -63,6 +63,6 @@ func PrintDetail(pairs [][2]string) {
 		}
 	}
 	for _, p := range pairs {
-		fmt.Printf("%-*s  %s\n", maxLen, p[0]+":", p[1])
+		fmt.Printf("%-*s  %s\n", maxLen+1, p[0]+":", p[1])
 	}
 }

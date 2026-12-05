@@ -40,6 +40,7 @@ func newDatabaseCmd() *cobra.Command {
 	cmd.AddCommand(newDBBackupsCmd())
 	cmd.AddCommand(newDBRestoreCmd())
 	cmd.AddCommand(newDBUpgradeCmd())
+	cmd.AddCommand(newDBMaintenanceCmd())
 	cmd.AddCommand(newDBPublicCmd())
 	cmd.AddCommand(newDBVPCCmd())
 	cmd.AddCommand(newDBMetricsCmd())
@@ -149,6 +150,7 @@ func printDatabaseDetail(d *raff.Database) {
 	pairs = append(pairs, [][2]string{
 		{"Status", dbStatus(d)},
 		{"Plan", strconv.Itoa(raff.IntValue(d.PlanID))},
+		{"Size", ownPlanSize(d.Plan)},
 		{"Free tier", yesNo(raff.BoolValue(d.IsFree))},
 		{"Storage", fmt.Sprintf("%d GB", raff.IntValue(d.StorageGb))},
 		{"High availability", yesNo(raff.BoolValue(d.HaEnabled))},
@@ -231,6 +233,24 @@ func newDBGetCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// vcpuLabel is a plan's vCPUs: "0.5" for the free plan (cpu_milli 500).
+func vcpuLabel(vcpu int, cpuMilli *int) string {
+	return strconv.FormatFloat(raff.PlanVCPUs(vcpu, cpuMilli), 'f', -1, 64)
+}
+
+// ownPlanSize is a database's own size from its plan ("0.5 vCPU, 512 MiB"),
+// also when the plan is no longer offered; "-" when the API did not send it.
+func ownPlanSize(p *raff.DatabaseOwnPlan) string {
+	if p == nil {
+		return "-"
+	}
+	mem := fmt.Sprintf("%d GiB", raff.IntValue(p.MemoryGib))
+	if mib := raff.IntValue(p.MemoryMib); mib > 0 {
+		mem = fmt.Sprintf("%d MiB", mib)
+	}
+	return fmt.Sprintf("%s vCPU, %s", vcpuLabel(raff.IntValue(p.Vcpu), p.CPUMilli), mem)
 }
 
 // freePlanID returns the engine's free-tier plan.
@@ -1126,7 +1146,7 @@ func newDBUpgradeCmd() *cobra.Command {
 A backup is taken first. The database is then offline while it upgrades:
 about a minute for a small database, longer with many tables. If the upgrade
 cannot complete, the database returns to its version by itself, unchanged.
-Nothing is upgraded automatically.
+Nothing is upgraded to a newer major version automatically.
 
 Run it without --version to see the versions the database can take. To go
 back after an upgrade, restore a backup from before it ('raff database
@@ -1563,7 +1583,7 @@ func newDBPlansCmd() *cobra.Command {
 				if raff.BoolValue(p.IsFreeTier) {
 					price = "free"
 				}
-				t.AddRow(strconv.Itoa(p.ID), string(p.Engine), p.Name, strconv.Itoa(p.Vcpu), mem, fmt.Sprintf("%d GiB", p.StorageGib), price)
+				t.AddRow(strconv.Itoa(p.ID), string(p.Engine), p.Name, vcpuLabel(p.Vcpu, p.CPUMilli), mem, fmt.Sprintf("%d GiB", p.StorageGib), price)
 			}
 			t.Flush()
 			return nil
