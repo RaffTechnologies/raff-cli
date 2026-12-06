@@ -120,10 +120,7 @@ func newDBListCmd() *cobra.Command {
 				if raff.BoolValue(d.IsFree) {
 					plan = "free"
 				}
-				price := ""
-				if d.MonthlyPrice != nil {
-					price = fmt.Sprintf("$%.2f", *d.MonthlyPrice)
-				}
+				price := amountOr(d.MonthlyPrice, "$%.2f")
 				t.AddRow(raff.StringValue(d.DatabaseID), raff.StringValue(d.Name), dbEngine(d), dbStatus(d), plan,
 					fmt.Sprintf("%d GB", raff.IntValue(d.StorageGb)), yesNo(raff.BoolValue(d.PublicAccess)), price)
 			}
@@ -172,9 +169,7 @@ func printDatabaseDetail(d *raff.Database) {
 	if v := raff.StringValue(d.VpcID); v != "" {
 		pairs = append(pairs, [2]string{"VPC", v})
 	}
-	if d.MonthlyPrice != nil {
-		pairs = append(pairs, [2]string{"Price", fmt.Sprintf("$%.2f/mo", *d.MonthlyPrice)})
-	}
+	pairs = append(pairs, [2]string{"Price", amountOr(d.MonthlyPrice, "$%.2f/mo")})
 	if d.CreatedAt != nil {
 		pairs = append(pairs, [2]string{"Created", d.CreatedAt.Format(time.RFC3339)})
 	}

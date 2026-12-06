@@ -773,11 +773,11 @@ func newAppsUsageCmd() *cobra.Command {
 					s.ServiceName,
 					strconv.Itoa(s.TierID),
 					strconv.FormatFloat(s.ReplicaHours, 'f', 2, 64),
-					strconv.FormatFloat(s.EstimatedCostUSD, 'f', 2, 64),
+					amountOr(s.EstimatedCostUSD, "%.2f"),
 				)
 			}
 			t.Flush()
-			fmt.Printf("\nTotal estimated cost: $%.2f (%s to %s)\n", u.TotalEstimatedCostUSD, u.PeriodStart, u.PeriodEnd)
+			fmt.Printf("\nTotal estimated cost: %s (%s to %s)\n", amountOr(u.TotalEstimatedCostUSD, "$%.2f"), u.PeriodStart, u.PeriodEnd)
 			return nil
 		},
 	}

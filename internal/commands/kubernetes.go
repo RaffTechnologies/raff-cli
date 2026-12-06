@@ -71,10 +71,7 @@ func newK8sListCmd() *cobra.Command {
 				if cl.HaEnabled != nil && *cl.HaEnabled {
 					ha = "yes"
 				}
-				price := ""
-				if cl.PricePerMonth != nil {
-					price = fmt.Sprintf("$%.2f", *cl.PricePerMonth)
-				}
+				price := amountOr(cl.PricePerMonth, "$%.2f")
 				t.AddRow(cl.ClusterID, cl.Name, version, string(cl.Status), workers, ha, price)
 			}
 			t.Flush()
@@ -124,9 +121,7 @@ func newK8sGetCmd() *cobra.Command {
 			if cl.WorkerCount != nil {
 				fmt.Printf("Workers:      %d\n", *cl.WorkerCount)
 			}
-			if cl.PricePerMonth != nil {
-				fmt.Printf("Price:        $%.2f/mo\n", *cl.PricePerMonth)
-			}
+			fmt.Printf("Price:        %s\n", amountOr(cl.PricePerMonth, "$%.2f/mo"))
 			if cl.NodePools != nil && len(*cl.NodePools) > 0 {
 				fmt.Println("\nNode pools:")
 				t := output.NewTable("ID", "NAME", "NODES", "AUTOSCALE", "STATUS")
@@ -713,7 +708,7 @@ func newK8sVolumesCmd() *cobra.Command {
 					fmt.Sprintf("%d GiB", v.SizeGB),
 					v.Status,
 					v.NodeIP,
-					fmt.Sprintf("$%.6f", v.PricePerHour),
+					amountOr(v.PricePerHour, "$%.6f"),
 				)
 			}
 			t.Flush()

@@ -780,7 +780,7 @@ func printVMDetail(vm *raff.VM) {
 		[2]string{"Region", string(vm.Region)},
 		[2]string{"IPv4", raff.StringValue(vm.PublicIpv4Address)},
 		[2]string{"Private IPv4", raff.StringValue(vm.PrivateIpv4Address)},
-		[2]string{"Price/Hour", vm.PricePerHour},
+		[2]string{"Price/Hour", vmPrice(vm.PricePerHour)},
 		[2]string{"Pricing ID", fmt.Sprintf("%d", vm.PricingID)},
 		[2]string{"Billing Type", billingTypeString(vm.BillingType)},
 		[2]string{"Active", fmt.Sprintf("%v", vm.Active)},
