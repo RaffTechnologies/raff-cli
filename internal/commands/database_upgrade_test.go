@@ -13,9 +13,12 @@ import (
 
 const upgradeTestID = "8f2c1d6e-3b4a-4c5d-9e8f-0a1b2c3d4e5f"
 
-// fakeUpgradeAPI answers GET of the database with getBody and the upgrade
-// POST with postStatus and postBody, and counts the upgrade calls.
+// fakeUpgradeAPI answers GET of the database with getBody (firstGet, when
+// set, for the first GET only), the engine catalog, and the upgrade POST with
+// postStatus and postBody, and counts the upgrade calls.
 type fakeUpgradeAPI struct {
+	firstGet   string
+	gets       int
 	getBody    string
 	postStatus int
 	postBody   string
@@ -27,8 +30,15 @@ func (f *fakeUpgradeAPI) start(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/databases/engines":
+			_, _ = w.Write([]byte(`{"success":true,"engines":[{"engine":"postgres","display_name":"PostgreSQL"},{"engine":"valkey","display_name":"Valkey"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/databases/"+upgradeTestID:
-			_, _ = w.Write([]byte(f.getBody))
+			body := f.getBody
+			if f.firstGet != "" && f.gets == 0 {
+				body = f.firstGet
+			}
+			f.gets++
+			_, _ = w.Write([]byte(body))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/databases/"+upgradeTestID+"/upgrade":
 			f.posts++
 			w.WriteHeader(f.postStatus)
@@ -98,7 +108,7 @@ func TestUpgradeWithoutVersionListsTheChoices(t *testing.T) {
 }
 
 func TestUpgradeDeclinedDoesNothing(t *testing.T) {
-	api := &fakeUpgradeAPI{}
+	api := &fakeUpgradeAPI{getBody: upgradeTestDB("running", "18", "")}
 	api.start(t)
 	out, err := runUpgrade(t, "n\n", upgradeTestID, "--version", "19")
 	if err != nil || !strings.Contains(out, "Aborted.") || api.posts != 0 {
@@ -107,7 +117,7 @@ func TestUpgradeDeclinedDoesNothing(t *testing.T) {
 }
 
 func TestUpgradeStartsWithoutWait(t *testing.T) {
-	api := &fakeUpgradeAPI{postStatus: http.StatusOK, postBody: upgradeTestDB("upgrading", "18", upgradeTestRecord("backing_up", ""))}
+	api := &fakeUpgradeAPI{getBody: upgradeTestDB("running", "18", ""), postStatus: http.StatusOK, postBody: upgradeTestDB("upgrading", "18", upgradeTestRecord("backing_up", ""))}
 	api.start(t)
 	out, err := runUpgrade(t, "y\n", upgradeTestID, "--version", "19")
 	want := "Upgrade of " + upgradeTestID + " to PostgreSQL 19 started. Follow it with 'raff database get " + upgradeTestID + "'."
@@ -145,11 +155,31 @@ func TestUpgradeWaitFailedPrintsTheReason(t *testing.T) {
 
 func TestUpgradeRefusalKeepsTheAPIMessage(t *testing.T) {
 	const refusal = "Column public.events.payload uses type abstime, which PostgreSQL 19 cannot carry over."
-	api := &fakeUpgradeAPI{postStatus: http.StatusPreconditionFailed, postBody: `{"success":false,"error":"` + refusal + `"}`}
+	api := &fakeUpgradeAPI{getBody: upgradeTestDB("running", "18", ""), postStatus: http.StatusPreconditionFailed, postBody: `{"success":false,"error":"` + refusal + `"}`}
 	api.start(t)
 	_, err := runUpgrade(t, "", upgradeTestID, "--version", "19", "--force")
 	if err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("error %v, want the API message", err)
+	}
+}
+
+// A Valkey upgrade names Valkey in the prompt and the result, and says there
+// is no way back in place.
+func TestUpgradeValkeyNamesTheEngine(t *testing.T) {
+	valkeyDB := func(status, engineVersion string) string {
+		return `{"success":true,"database":{"database_id":"` + upgradeTestID + `","name":"cache","engine":"valkey",` +
+			`"engine_version":"` + engineVersion + `","status":"` + status + `","last_version_upgrade":{"from_version":"8","to_version":"9","state":"done","message":"","started_at":"","finished_at":""}}}`
+	}
+	api := &fakeUpgradeAPI{firstGet: valkeyDB("running", "8"), getBody: valkeyDB("running", "9"), postStatus: http.StatusOK, postBody: valkeyDB("resizing", "8")}
+	api.start(t)
+	out, err := runUpgrade(t, "y\n", upgradeTestID, "--version", "9", "--wait")
+	if err != nil || api.posts != 1 {
+		t.Fatalf("err %v, posts %d, output %q", err, api.posts, out)
+	}
+	for _, want := range []string{"Upgrade database " + upgradeTestID + " to Valkey 9?", "it cannot return to Valkey 8 in place", "cache now runs Valkey 9."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output %q lacks %q", out, want)
+		}
 	}
 }
 
@@ -202,7 +232,7 @@ func TestDescribeUpgrade(t *testing.T) {
 		want string
 	}{
 		{raff.DatabaseVersionUpgrade{FromVersion: &from, ToVersion: &to, State: state(raff.DatabaseUpgradeDone), FinishedAt: &at}, "Upgraded from 18 to 19 on " + at},
-		{raff.DatabaseVersionUpgrade{FromVersion: &from, ToVersion: &to, State: state(raff.DatabaseUpgradeFailed), FinishedAt: &at, Message: &msg}, "Upgrade from 18 to 19 on " + at + " did not go through: " + msg},
+		{raff.DatabaseVersionUpgrade{FromVersion: &from, ToVersion: &to, State: state(raff.DatabaseUpgradeFailed), FinishedAt: &at, Message: &msg}, "Upgrade from 18 to 19 on " + at + " did not complete: " + msg},
 		{raff.DatabaseVersionUpgrade{FromVersion: &from, ToVersion: &to, State: state(raff.DatabaseUpgradeBackingUp), StartedAt: &at}, "Upgrading from 18 to 19 (backing up, started " + at + ")"},
 	}
 	for _, c := range cases {

@@ -130,6 +130,12 @@ func newDBListCmd() *cobra.Command {
 	}
 }
 
+// publicAddressOpening: public access is on but its address is still being
+// opened, so there is no hostname or port to show yet.
+func publicAddressOpening(d *raff.Database) bool {
+	return raff.BoolValue(d.PublicAccess) && (raff.IntValue(d.PublicPort) == 0 || raff.StringValue(d.PublicDNSHostname) == "")
+}
+
 func printDatabaseDetail(d *raff.Database) {
 	pairs := [][2]string{
 		{"ID", raff.StringValue(d.DatabaseID)},
@@ -159,7 +165,11 @@ func printDatabaseDetail(d *raff.Database) {
 		pairs = append(pairs, [2]string{"Private host", "none (no VPC)"})
 	}
 	if raff.BoolValue(d.PublicAccess) {
-		pairs = append(pairs, [2]string{"Public host", fmt.Sprintf("%s:%d", raff.StringValue(d.PublicDNSHostname), raff.IntValue(d.PublicPort))})
+		host := fmt.Sprintf("%s:%d", raff.StringValue(d.PublicDNSHostname), raff.IntValue(d.PublicPort))
+		if publicAddressOpening(d) {
+			host = "being opened (run the command again in a minute)"
+		}
+		pairs = append(pairs, [2]string{"Public host", host})
 		if d.PublicAllowlist != nil && len(*d.PublicAllowlist) > 0 {
 			pairs = append(pairs, [2]string{"Allowed sources", strings.Join(*d.PublicAllowlist, ", ")})
 		}
@@ -195,7 +205,7 @@ func describeUpgrade(u *raff.DatabaseVersionUpgrade) string {
 	case raff.DatabaseUpgradeUndone:
 		return fmt.Sprintf("Upgraded from %s to %s on %s, later returned to %s from a backup", from, to, when, from)
 	case raff.DatabaseUpgradeFailed:
-		s := fmt.Sprintf("Upgrade from %s to %s on %s did not go through", from, to, when)
+		s := fmt.Sprintf("Upgrade from %s to %s on %s did not complete", from, to, when)
 		if msg := raff.StringValue(u.Message); msg != "" {
 			s += ": " + msg
 		}
@@ -1121,10 +1131,38 @@ func upgradeOptions(d *raff.Database, id string) string {
 	if note := raff.StringValue(d.UpgradeNote); note != "" {
 		return note
 	}
-	if d.Engine != nil && *d.Engine != raff.DatabaseEngine("postgres") {
-		return "Only PostgreSQL databases can be upgraded to a newer major version."
+	if d.Engine != nil && *d.Engine != raff.DatabaseEngine("postgres") && *d.Engine != raff.DatabaseEngine("valkey") {
+		return "Only PostgreSQL and Valkey databases can be upgraded to a newer major version."
 	}
 	return "This database is on the newest version."
+}
+
+// upgradeEngineName is the database's engine as the engine catalog names it
+// ("PostgreSQL", "Valkey"), else its identifier.
+func upgradeEngineName(ctx context.Context, c *raff.Client, d *raff.Database) string {
+	if d.Engine == nil {
+		return "the new version"
+	}
+	engines, _, err := c.Databases.ListEngines(ctx)
+	if err == nil {
+		for _, e := range engines {
+			if e.Engine != nil && *e.Engine == *d.Engine && raff.StringValue(e.DisplayName) != "" {
+				return raff.StringValue(e.DisplayName)
+			}
+		}
+	}
+	return string(*d.Engine)
+}
+
+// upgradePrompt asks before an upgrade, in the words of the database's engine.
+func upgradePrompt(d *raff.Database, id, engine, version string) string {
+	if d.Engine != nil && *d.Engine == raff.DatabaseEngine("valkey") {
+		return fmt.Sprintf("Upgrade database %s to %s %s? A backup is taken first, then the database restarts on the new version.\n"+
+			"Once it has run on %s %s, it cannot return to %s %s in place. Continue?",
+			id, engine, version, engine, version, engine, raff.StringValue(d.EngineVersion))
+	}
+	return fmt.Sprintf("Upgrade database %s to %s %s? A backup is taken first, then the database is offline while it upgrades.\n"+
+		"If the upgrade cannot complete, the database returns to its version by itself, unchanged. Continue?", id, engine, version)
 }
 
 func newDBUpgradeCmd() *cobra.Command {
@@ -1135,21 +1173,29 @@ func newDBUpgradeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "upgrade <database-id>",
-		Short: "Upgrade a PostgreSQL database to a newer major version",
-		Long: `Upgrade a PostgreSQL database to a newer major version.
+		Short: "Upgrade a PostgreSQL or Valkey database to a newer major version",
+		Long: `Upgrade a PostgreSQL or Valkey database to a newer major version.
 
-A backup is taken first. The database is then offline while it upgrades:
-about a minute for a small database, longer with many tables. If the upgrade
-cannot complete, the database returns to its version by itself, unchanged.
-Nothing is upgraded to a newer major version automatically.
+A backup is taken first. Nothing is upgraded to a newer major version
+automatically. Run it without --version to see the versions the database
+can take.
 
-Run it without --version to see the versions the database can take. To go
-back after an upgrade, restore a backup from before it ('raff database
-backups list' marks them), over the database with --in-place or as a new
-database.`,
+PostgreSQL: the database is offline while it upgrades, about a minute for a
+small database, longer with many tables. If the upgrade cannot complete, the
+database returns to its version by itself, unchanged. To go back after an
+upgrade, restore a backup from before it ('raff database backups list' marks
+them), over the database with --in-place or as a new database.
+
+Valkey 8 to 9: the database restarts on Valkey 9, which adds the JSON
+commands. A single server is offline for a short moment, usually under a
+minute. If Valkey 9 cannot start on the data, the database returns to
+Valkey 8 by itself, unchanged. Once it has run on Valkey 9, it cannot return
+to Valkey 8 in place. A backup from before the upgrade, restored as a new
+database, gives a Valkey 8 database.`,
 		Example: `  raff database upgrade a1b2c3d4
   raff database upgrade a1b2c3d4 --version 19
-  raff database upgrade a1b2c3d4 --version 19 --wait --force`,
+  raff database upgrade a1b2c3d4 --version 19 --wait --force
+  raff database upgrade e5f6a7b8 --version 9`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -1158,19 +1204,20 @@ database.`,
 				return err
 			}
 			ctx := context.Background()
+			d, _, err := c.Databases.Get(ctx, id)
+			if err != nil {
+				return err
+			}
 			if version == "" {
-				d, _, err := c.Databases.Get(ctx, id)
-				if err != nil {
-					return err
-				}
 				return fmt.Errorf("--version is required. %s", upgradeOptions(d, id))
 			}
-			if !force && !confirm(fmt.Sprintf("Upgrade database %s to PostgreSQL %s? A backup is taken first, then the database is offline while it upgrades.\n"+
-				"If the upgrade cannot complete, the database returns to its version by itself, unchanged. Continue?", id, version)) {
+			engine := upgradeEngineName(ctx, c, d)
+			target := engine + " " + version
+			if !force && !confirm(upgradePrompt(d, id, engine, version)) {
 				fmt.Println("Aborted.")
 				return nil
 			}
-			d, _, err := c.Databases.Upgrade(ctx, id, version)
+			d, _, err = c.Databases.Upgrade(ctx, id, version)
 			if err != nil {
 				return err
 			}
@@ -1178,9 +1225,9 @@ database.`,
 				if printJSONIf(d) {
 					return nil
 				}
-				return printActionMessage(fmt.Sprintf("Upgrade of %s to PostgreSQL %s started. Follow it with 'raff database get %s'.", id, version, id))
+				return printActionMessage(fmt.Sprintf("Upgrade of %s to %s started. Follow it with 'raff database get %s'.", id, target, id))
 			}
-			fmt.Fprintf(os.Stderr, "Upgrading %s to PostgreSQL %s...\n", id, version)
+			fmt.Fprintf(os.Stderr, "Upgrading %s to %s...\n", id, target)
 			waitCtx, cancel := context.WithTimeout(ctx, upgradeWaitTimeout)
 			defer cancel()
 			d, err = c.Databases.WaitForUpgrade(waitCtx, id, version)
@@ -1200,10 +1247,10 @@ database.`,
 			if name == "" {
 				name = id
 			}
-			return printActionMessage(fmt.Sprintf("%s now runs PostgreSQL %s.", name, version))
+			return printActionMessage(fmt.Sprintf("%s now runs %s.", name, target))
 		},
 	}
-	cmd.Flags().StringVar(&version, "version", "", "Major version to upgrade to, e.g. 19 (leave out to see the choices)")
+	cmd.Flags().StringVar(&version, "version", "", "Major version to upgrade to, e.g. 19 or 9 (leave out to see the choices)")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip the confirmation prompt")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until the upgrade has ended and print the result")
 	return cmd
@@ -1243,6 +1290,9 @@ func newDBPublicCmd() *cobra.Command {
 			}
 			if printJSONIf(d) {
 				return nil
+			}
+			if publicAddressOpening(d) {
+				return printActionMessage(fmt.Sprintf("Public access is on. The public address is being opened; run \"raff database get %s\" in a minute to see it.", args[0]))
 			}
 			return printActionMessage(fmt.Sprintf("Public access on: %s port %d.", raff.StringValue(d.PublicDNSHostname), raff.IntValue(d.PublicPort)))
 		},
