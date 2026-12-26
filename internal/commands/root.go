@@ -83,6 +83,7 @@ func init() {
 	rootCmd.AddCommand(newProjectCmd())
 	rootCmd.AddCommand(newVMCmd())
 	rootCmd.AddCommand(newVPCCmd())
+	rootCmd.AddCommand(newLoadBalancerCmd())
 	rootCmd.AddCommand(newIPCmd())
 	rootCmd.AddCommand(newSGCmd())
 	rootCmd.AddCommand(newTagCmd())

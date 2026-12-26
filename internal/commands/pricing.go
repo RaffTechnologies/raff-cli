@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	raff "github.com/rafftechnologies/raff-go"
 	"github.com/rafftechnologies/raff-go/spec"
@@ -23,6 +24,7 @@ func newPricingCmd() *cobra.Command {
 	cmd.AddCommand(newPricingBackupCmd())
 	cmd.AddCommand(newPricingSnapshotCmd())
 	cmd.AddCommand(newPricingIPCmd())
+	cmd.AddCommand(newPricingLoadBalancerCmd())
 	return cmd
 }
 
@@ -191,6 +193,37 @@ func newPricingIPCmd() *cobra.Command {
 	}
 }
 
+func newPricingLoadBalancerCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "load-balancer",
+		Aliases: []string{"lb"},
+		Short:   "List load balancer sizes with their prices and regions",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			plans, _, err := c.Pricing.ListLoadBalancer(context.Background())
+			if err != nil {
+				return err
+			}
+			if outputFormat() == output.FormatJSON {
+				data, _ := json.Marshal(plans)
+				output.PrintJSON(data)
+				return nil
+			}
+			t := output.NewTable("SIZE", "BACKUP GATEWAY", "OPEN CONNECTIONS", "vCPU", "RAM", "$/HR", "$/MO", "$/YR", "$/24MO", "REGIONS")
+			for _, p := range plans {
+				t.AddRow(string(p.Size), yesNo(p.HaEnabled), strconv.Itoa(p.MaxConnections), strconv.Itoa(intValue(p.Vcpus)),
+					fmt.Sprintf("%d MB", intValue(p.MemoryMb)), floatVal(&p.PricePerHour), floatVal(&p.MonthlyPrice),
+					floatVal(p.YearlyPrice), floatVal(p.TwentyFourMonthPrice), strings.Join(p.Regions, ", "))
+			}
+			t.Flush()
+			return nil
+		},
+	}
+}
+
 func printStoragePricing(p *raff.StoragePricing, label string) error {
 	if outputFormat() == output.FormatJSON {
 		data, _ := json.Marshal(p)
@@ -215,7 +248,7 @@ func printStoragePricing(p *raff.StoragePricing, label string) error {
 	return nil
 }
 
-func floatVal(p *float32) string {
+func floatVal[T float32 | float64](p *T) string {
 	if p == nil {
 		return ""
 	}

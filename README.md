@@ -17,6 +17,7 @@ Available Commands:
   help           Help about any command
   invitation     Send and cancel email invitations
   ip             Manage floating IPs
+  load-balancer  Manage load balancers
   member         Manage account-level members
   permission     List the permission catalog
   pricing        Browse the public pricing catalog
