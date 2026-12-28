@@ -162,6 +162,9 @@ func TestLoadBalancerCreateWithNewVPC(t *testing.T) {
 	if _, sent, err = runLB(t, lbNow, "create", "--name", "shop-lb", "--new-vpc", "shop", "--port", "80"); err != nil || !strings.Contains(sent, `"new_vpc":{"name":"shop","project_id":"`+lbVPC+`"}`) {
 		t.Errorf("project: %v %s", err, sent)
 	}
+	if _, sent, err = runLB(t, lbNow, "create", "--name", "x", "--new-vpc", "shop", "--region", "eu-central", "--port", "80"); err != nil || !strings.Contains(sent, `"region":"eu-central"`) {
+		t.Errorf("region: %v %s", err, sent)
+	}
 	if _, sent, err = runLB(t, lbNow, "create", "--name", "x", "--vpc", lbVPC, "--port", "80", "--server", srvOne, "--connect-servers"); err != nil || !strings.Contains(sent, `"connect_servers":true`) {
 		t.Errorf("connect: %v %s", err, sent)
 	}

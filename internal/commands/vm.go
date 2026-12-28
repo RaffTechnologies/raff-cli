@@ -171,7 +171,8 @@ Networking:
                                 create a new VPC with those values
   - --no-vpc                    skip VPC entirely; the VM has only a public IP
   - (none of the above)         auto-create a VPC named vpc-<vm-name>-<short hash>;
-                                it tears down with the last VM that uses it
+                                it stays when you delete the VM, unless you
+                                pass --delete-vpc
   - --skip-public-ip            no public IPv4; the VM is reached on its VPC private IP
                                 (or on IPv6 with --ipv6)
   - --ipv6                      also give the VM a public IPv6 address from its node

@@ -105,6 +105,7 @@ func newLoadBalancerCreateCmd() *cobra.Command {
 	var (
 		name, vpcID, tagID, standby string
 		newVPC, newVPCCidr, size    string
+		region                      string
 		servers                     []string
 		ha, connect, wait           bool
 		ports                       loadBalancerPortFlags
@@ -156,6 +157,9 @@ or give them all in a file with --listeners-file.`,
 			if req.Size, err = loadBalancerSize(size); err != nil {
 				return err
 			}
+			if region != "" {
+				req.Region = raff.String(region)
+			}
 			if ha {
 				req.HaEnabled = raff.Bool(true)
 			}
@@ -194,6 +198,7 @@ or give them all in a file with --listeners-file.`,
 	cmd.Flags().StringVar(&vpcID, "vpc", "", "VPC of the servers (ID; this or --new-vpc)")
 	cmd.Flags().StringVar(&newVPC, "new-vpc", "", "Create a VPC with this name and put the servers in (instead of --vpc)")
 	cmd.Flags().StringVar(&newVPCCidr, "new-vpc-cidr", "", "Range of the new VPC, e.g. 10.20.0.0/24 (default a free one)")
+	cmd.Flags().StringVar(&region, "region", "", "Where it runs, e.g. us-east or eu-central (default where most of its servers are)")
 	cmd.Flags().StringVar(&size, "size", "", "small (default), medium or large")
 	cmd.Flags().BoolVar(&ha, "ha", false, "Add a backup gateway that takes over when the first one stops")
 	cmd.Flags().BoolVar(&connect, "connect-servers", false, "Put servers that are outside the VPC into it")
