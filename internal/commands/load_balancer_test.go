@@ -282,6 +282,92 @@ func TestLoadBalancerTargetsKeepTheRest(t *testing.T) {
 	}
 }
 
+// lbHTTPS is lbNow with HTTPS on 443, a rule, and two domains, one of them without a certificate yet.
+var lbHTTPS = strings.NewReplacer(
+	`"listeners":[`, `"domains":["example.com","shop.example.com"],"domain_states":[`+
+		`{"domain":"example.com","status":"active","detail":"","expires_at":"2027-03-31T10:00:00Z"},`+
+		`{"domain":"shop.example.com","status":"waiting","detail":"Point this domain to 203.0.113.24 with an A record.","expires_at":null}],`+
+		`"listeners":[{"port":443,"protocol":"https","target_port":80,"balance":"roundrobin","proxy_protocol":false,"allowed_cidrs":[],"sticky":true,`+
+		`"rules":[{"domain":"shop.example.com","path":"/api","target_port":8080,"server_ids":["`+srvTwo+`"]}],"health_check":{"type":"tcp","path":"","interval_s":2,"fall":3,"rise":2}},`,
+	`"target_states":[`, `"target_states":[{"server_id":"`+srvTwo+`","name":"api-01","address":"10.20.0.5","port":443,"target_port":8080,"rule":1,"state":"up","reason":""},`,
+).Replace(lbNow)
+
+func TestLoadBalancerHTTPS(t *testing.T) {
+	_, sent, err := runLB(t, lbNow, "create", "--name", "shop-lb", "--vpc", lbVPC, "--port", "443/https", "--port", "80/HTTP", "--port", "5432", "--sticky",
+		"--domain", "example.com", "--domain", "www.example.com")
+	want := `POST {"domains":["example.com","www.example.com"],"listeners":[{"port":443,"protocol":"https","sticky":true},{"port":80,"protocol":"http","sticky":true},{"port":5432}],` +
+		`"name":"shop-lb","vpc_id":"` + lbVPC + `"}`
+	if err != nil || sent != want {
+		t.Errorf("create: %v\n%s\nwant\n%s", err, sent, want)
+	}
+	for _, bad := range [][]string{{"--port", "443/tls"}, {"--port", "443/"}, {"--port", "443", "--sticky"}} {
+		if _, sent, err := runLB(t, lbNow, append([]string{"create", "--name", "x", "--vpc", lbVPC}, bad...)...); err == nil || sent != "" {
+			t.Errorf("%v: sent %q, err %v", bad, sent, err)
+		}
+	}
+
+	out, _, err := runLB(t, lbHTTPS, "get", lbID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2027-03-31", "waiting", "Point this domain to 203.0.113.24", "443 rule 1", "/api", "8080", srvTwo, "the first that fits wins"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	if out, _, err = runLB(t, lbHTTPS, "list"); err != nil || !strings.Contains(out, "443:80/https, 80, 5432") {
+		t.Errorf("list %v:\n%s", err, out)
+	}
+	if out, _, _ = runLB(t, lbNow, "get", lbID); strings.Contains(out, "Domains:") || strings.Contains(out, "Rules") {
+		t.Errorf("a load balancer without them shows no empty tables:\n%s", out)
+	}
+}
+
+// A port keeps its settings while its type stays. Between TCP and HTTPS the servers' port was for the other type.
+func TestLoadBalancerChangeProtocol(t *testing.T) {
+	_, sent, err := runLB(t, lbNow, "update", lbID, "--port", "80/http", "--port", "5432", "--port", "443/https", "--domain", "example.com")
+	ls := sentListeners(t, sent)
+	if err != nil || len(ls) != 3 || listenerProtocol(ls[0]) != "http" || intValue(ls[0].TargetPort) != 80 || listenerProtocol(ls[1]) != "tcp" || listenerAllow(ls[1]) != "198.51.100.0/24" ||
+		listenerProtocol(ls[2]) != "https" || !strings.Contains(sent, `"domains":["example.com"]`) {
+		t.Errorf("on: %v %s", err, sent)
+	}
+	_, sent, err = runLB(t, lbHTTPS, "update", lbID, "--port", "443", "--check-path", "/health")
+	if ls = sentListeners(t, sent); err != nil || listenerProtocol(ls[0]) != "https" || intValue(ls[0].TargetPort) != 80 || !*ls[0].Sticky || len(listenerRules(ls[0])) != 1 {
+		t.Errorf("kept: %v %s", err, sent)
+	}
+	_, sent, err = runLB(t, lbHTTPS, "update", lbID, "--port", "443/tcp", "--domain", "")
+	if ls = sentListeners(t, sent); err != nil || listenerProtocol(ls[0]) != "tcp" || ls[0].TargetPort != nil || ls[0].Sticky != nil || ls[0].Rules != nil || !strings.Contains(sent, `"domains":[]`) {
+		t.Errorf("off: %v %s", err, sent)
+	}
+	_, sent, err = runLB(t, lbHTTPS, "update", lbID, "--sticky=false")
+	if ls = sentListeners(t, sent); err != nil || *ls[0].Sticky || ls[1].Sticky != nil {
+		t.Errorf("sticky off: %v %s", err, sent)
+	}
+}
+
+// TCP and HTTP servers both get plain traffic, so their port stays. PROXY protocol is for TCP only.
+func TestLoadBalancerProtocolKeepsServerPort(t *testing.T) {
+	now := `{"id":"` + lbID + `","listeners":[{"port":80,"target_port":8080,"protocol":"tcp","proxy_protocol":true}]}`
+	_, sent, err := runLB(t, now, "update", lbID, "--port", "80/http")
+	if ls := sentListeners(t, sent); err != nil || listenerProtocol(ls[0]) != "http" || intValue(ls[0].TargetPort) != 8080 || ls[0].ProxyProtocol != nil {
+		t.Errorf("%v %s", err, sent)
+	}
+}
+
+func TestLoadBalancerDomains(t *testing.T) {
+	if _, sent, err := runLB(t, lbHTTPS, "add-domain", lbID, "WWW.example.com.", "example.com"); err != nil || sent != `{"domains":["example.com","shop.example.com","www.example.com"]}` {
+		t.Errorf("add: %v %s", err, sent)
+	}
+	if _, sent, err := runLB(t, lbHTTPS, "remove-domain", lbID, "example.com"); err != nil || sent != `{"domains":["shop.example.com"]}` {
+		t.Errorf("remove: %v %s", err, sent)
+	}
+	for _, d := range []string{"shop.example.com", "other.example.com"} { // a rule uses the first, the second is not there
+		if _, sent, err := runLB(t, lbHTTPS, "remove-domain", lbID, d); err == nil || sent != "" || !strings.Contains(err.Error(), d) {
+			t.Errorf("%s: %v %s", d, err, sent)
+		}
+	}
+}
+
 func TestLoadBalancerListenersFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ports.json")
 	write := func(s string) {

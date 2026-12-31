@@ -28,7 +28,8 @@ func newLoadBalancerCmd() *cobra.Command {
 		Short:   "Manage load balancers",
 		Long: `Manage load balancers. A load balancer takes visitors on one public address and shares
 them between servers of one VPC, picked one by one or by tag. Its size says how many connections it
-holds open at once, and a backup gateway takes over when the first one stops.`,
+holds open at once, and a backup gateway takes over when the first one stops. An HTTPS port gets a
+free certificate for each of your domains.`,
 	}
 	cmd.AddCommand(newLoadBalancerListCmd())
 	cmd.AddCommand(newLoadBalancerGetCmd())
@@ -36,6 +37,8 @@ holds open at once, and a backup gateway takes over when the first one stops.`,
 	cmd.AddCommand(newLoadBalancerUpdateCmd())
 	cmd.AddCommand(newLoadBalancerServersCmd("add-server", "Send visitors to more servers"))
 	cmd.AddCommand(newLoadBalancerServersCmd("remove-server", "Stop sending visitors to servers"))
+	cmd.AddCommand(newLoadBalancerDomainsCmd("add-domain", "Get a free certificate for more domains"))
+	cmd.AddCommand(newLoadBalancerDomainsCmd("remove-domain", "Remove domains and their certificates"))
 	cmd.AddCommand(newLoadBalancerDeleteCmd())
 	return cmd
 }
@@ -85,7 +88,7 @@ func newLoadBalancerListCmd() *cobra.Command {
 func newLoadBalancerGetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <load-balancer-id>",
-		Short: "Show a load balancer, its ports and the state of its servers",
+		Short: "Show a load balancer, its ports, its certificates and the state of its servers",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := newClient()
@@ -106,7 +109,7 @@ func newLoadBalancerCreateCmd() *cobra.Command {
 		name, vpcID, tagID, standby string
 		newVPC, newVPCCidr, size    string
 		region                      string
-		servers                     []string
+		servers, domains            []string
 		ha, connect, wait           bool
 		ports                       loadBalancerPortFlags
 	)
@@ -120,10 +123,18 @@ func newLoadBalancerCreateCmd() *cobra.Command {
 --connect-servers does the same for servers that are outside it.
 
 A port is the visitors' port, or the visitors' port and the servers' port: --port 443:8443.
+It passes everything on as TCP. Add /https for a free certificate, or /http: --port 443/https.
 Balance, health check, proxy protocol and allowed addresses go on every --port of the command.
 For ports with different settings, create with one and add the next with ` + "`raff load-balancer update`" + `,
-or give them all in a file with --listeners-file.`,
-		Example: `  raff load-balancer create --name shop-lb --vpc <vpc-id> --port 80 --port 443 \
+or give them all in a file with --listeners-file. Rules by domain or path go in the file too.
+
+An https port needs your domains, each with --domain. Point them at the address with an A record once
+it runs; ` + "`raff load-balancer get`" + ` shows how far each certificate is. Your servers get plain HTTP on
+port 80, or on the port you give: --port 443:8080/https. Port 80 opens by itself and sends visitors
+to HTTPS. If you open it yourself, write 80/http: the free certificate needs it.`,
+		Example: `  raff load-balancer create --name shop-lb --vpc <vpc-id> --port 443/https \
+    --domain example.com --domain www.example.com --server <server-id> --server <server-id> --wait
+  raff load-balancer create --name shop-lb --vpc <vpc-id> --port 80 --port 443 \
     --server <server-id> --server <server-id> --wait
   raff load-balancer create --name api-lb --vpc <vpc-id> --port 443:8443 --tag <tag-id>
   raff load-balancer create --name shop-lb --new-vpc shop --size medium --ha --port 443 \
@@ -174,6 +185,9 @@ or give them all in a file with --listeners-file.`,
 				return fmt.Errorf("give at least one --port")
 			}
 			req.Listeners = listeners
+			if len(domains) > 0 {
+				req.Domains = &domains
+			}
 			if req.Targets, err = loadBalancerTargets(servers, tagID); err != nil {
 				return err
 			}
@@ -205,6 +219,7 @@ or give them all in a file with --listeners-file.`,
 	cmd.Flags().StringVar(&standby, "standby-region", "", "Servers of this region get visitors only while no other server answers")
 	cmd.Flags().StringArrayVar(&servers, "server", nil, "Server that gets visitors (ID, repeat for more)")
 	cmd.Flags().StringVar(&tagID, "tag", "", "Every server with this tag gets visitors (ID, instead of --server)")
+	cmd.Flags().StringSliceVar(&domains, "domain", nil, "Domain that gets a free certificate for the https ports (repeat for more)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until it runs")
 	ports.add(cmd)
 	_ = cmd.MarkFlagRequired("name")
@@ -217,24 +232,30 @@ or give them all in a file with --listeners-file.`,
 func newLoadBalancerUpdateCmd() *cobra.Command {
 	var (
 		name, tagID, standby, size, ha string
-		servers                        []string
+		servers, domains               []string
 		connect, force, wait           bool
 		ports                          loadBalancerPortFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "update <load-balancer-id>",
-		Short: "Change the name, the ports, the servers, the size or the backup gateway",
+		Short: "Change the name, the ports, the domains, the servers, the size or the backup gateway",
 		Long: `Change a load balancer. Its address stays.
 
 --port gives the whole new list of ports: one you leave out is closed, and one that is there already
 keeps its settings unless you change them with a flag. Without --port, the other port flags change
-every port. --server gives the whole new list of servers; to add or remove some, use
-` + "`raff load-balancer add-server`" + ` and ` + "`remove-server`" + `.
+every port. --server gives the whole new list of servers, and --domain the whole new list of domains;
+to add or remove some, use ` + "`raff load-balancer add-server`" + `, ` + "`remove-server`" + `, ` + "`add-domain`" + ` and
+` + "`remove-domain`" + `.
+
+To turn HTTPS on, write --port 443/https with your domains. A port 80 that is open as TCP must become
+80/http in the same command, or be left out: the free certificate needs it. A TCP port you change to
+https goes to port 80 on the servers unless you name another one, and one you change to tcp (443/tcp) loses its rules.
 
 For --size and --ha a new gateway starts first and then takes over the address. A change that costs
 more is confirmed first. If the load balancer was ordered as a subscription, the difference for the rest
 of the period is paid at once, from the balance or the card; for a smaller one it goes back to the balance.`,
-		Example: `  raff load-balancer update <id> --port 80 --port 443
+		Example: `  raff load-balancer update <id> --port 443/https --port 80/http --domain example.com
+  raff load-balancer update <id> --port 80 --port 443
   raff load-balancer update <id> --check-path /health
   raff load-balancer update <id> --allow ""       # everyone may connect again
   raff load-balancer update <id> --size medium --ha on
@@ -259,8 +280,15 @@ of the period is paid at once, from the balance or the card; for a smaller one i
 			}
 			resize := req.Size != nil || req.HaEnabled != nil
 			targets := set("server") || set("tag") || set("standby-region") || connect
-			if req.Name == nil && !resize && !targets && !ports.changed(cmd) {
-				return fmt.Errorf("nothing to change: give --name, a port flag, --server, --tag, --standby-region, --size or --ha")
+			if req.Name == nil && !resize && !targets && !set("domain") && !ports.changed(cmd) {
+				return fmt.Errorf("nothing to change: give --name, a port flag, --domain, --server, --tag, --standby-region, --size or --ha")
+			}
+			if set("domain") {
+				names := slices.DeleteFunc(slices.Clone(domains), func(d string) bool { return strings.TrimSpace(d) == "" })
+				if names == nil {
+					names = []string{} // --domain "" removes them all
+				}
+				req.Domains = &names
 			}
 			c, err := newClient()
 			if err != nil {
@@ -314,6 +342,7 @@ of the period is paid at once, from the balance or the card; for a smaller one i
 	cmd.Flags().StringVar(&name, "name", "", "New name")
 	cmd.Flags().StringArrayVar(&servers, "server", nil, "The servers that get visitors from now on (ID, repeat for more)")
 	cmd.Flags().StringVar(&tagID, "tag", "", "Every server with this tag gets visitors from now on (ID)")
+	cmd.Flags().StringSliceVar(&domains, "domain", nil, "The domains with a free certificate from now on (repeat for more; \"\" for none)")
 	cmd.Flags().BoolVar(&connect, "connect-servers", false, "Put servers that are outside the VPC into it")
 	cmd.Flags().StringVar(&standby, "standby-region", "", "Servers of this region get visitors only while no other server answers (\"\" for all in turn)")
 	cmd.Flags().StringVar(&size, "size", "", "small, medium or large")
@@ -367,6 +396,62 @@ func newLoadBalancerServersCmd(use, short string) *cobra.Command {
 	return cmd
 }
 
+func newLoadBalancerDomainsCmd(use, short string) *cobra.Command {
+	var wait bool
+	cmd := &cobra.Command{
+		Use:   use + " <load-balancer-id> <domain>...",
+		Short: short,
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			now, _, err := c.LoadBalancers.Get(context.Background(), args[0])
+			if err != nil {
+				return err
+			}
+			domains, err := changedDomains(now, args[1:], use == "add-domain")
+			if err != nil {
+				return err
+			}
+			lb, _, err := c.LoadBalancers.Update(context.Background(), args[0], &raff.UpdateLoadBalancerRequest{Domains: &domains})
+			if err != nil {
+				return err
+			}
+			return finishLoadBalancer(c, lb, wait)
+		},
+	}
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until the change runs (not for the certificate)")
+	return cmd
+}
+
+// changedDomains are the domains after adding or removing the named ones.
+func changedDomains(lb *raff.LoadBalancer, named []string, add bool) ([]string, error) {
+	domains := []string{}
+	if lb.Domains != nil {
+		domains = slices.Clone(*lb.Domains)
+	}
+	for _, d := range named {
+		d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
+		i := slices.Index(domains, d)
+		switch {
+		case add && i < 0:
+			domains = append(domains, d)
+		case !add && i < 0:
+			return nil, fmt.Errorf("%s does not have the domain %s", lb.Name, d)
+		case !add:
+			for _, l := range lb.Listeners {
+				if listenerProtocol(l) == spec.LoadBalancerListenerProtocolHTTPS && slices.ContainsFunc(listenerRules(l), func(r raff.LoadBalancerRule) bool { return raff.StringValue(r.Domain) == d }) {
+					return nil, fmt.Errorf("a rule of port %d uses %s: take it out first, with `raff load-balancer update --listeners-file`", l.Port, d)
+				}
+			}
+			domains = slices.Delete(domains, i, i+1)
+		}
+	}
+	return domains, nil
+}
+
 func newLoadBalancerDeleteCmd() *cobra.Command {
 	var force, wait bool
 	cmd := &cobra.Command{
@@ -415,19 +500,20 @@ type loadBalancerPortFlags struct {
 	ports, allow               []string
 	file, balance, check, path string
 	interval, fall, rise       int
-	proxy                      bool
+	proxy, sticky              bool
 }
 
-var loadBalancerPortFlagNames = []string{"port", "listeners-file", "balance", "allow", "proxy-protocol", "check", "check-path",
+var loadBalancerPortFlagNames = []string{"port", "listeners-file", "balance", "allow", "proxy-protocol", "sticky", "check", "check-path",
 	"check-interval", "check-fall", "check-rise"}
 
 func (f *loadBalancerPortFlags) add(cmd *cobra.Command) {
 	fl := cmd.Flags()
-	fl.StringArrayVar(&f.ports, "port", nil, "Port to open, or visitors' port:servers' port (repeat for more)")
+	fl.StringArrayVar(&f.ports, "port", nil, "Port to open, or visitors' port:servers' port, with /http or /https at the end if it is not TCP (repeat for more)")
 	fl.StringVar(&f.file, "listeners-file", "", "Every port with its settings as a JSON list, as in the API (- reads from standard input)")
 	fl.StringVar(&f.balance, "balance", "", "Who gets the next visitor: roundrobin (default) or leastconn")
 	fl.StringSliceVar(&f.allow, "allow", nil, "IPv4 addresses or networks that may connect, comma separated (default everyone)")
-	fl.BoolVar(&f.proxy, "proxy-protocol", false, "Tell the servers the visitor's address (PROXY protocol v2; turn it on in the servers first)")
+	fl.BoolVar(&f.proxy, "proxy-protocol", false, "Tell the servers the visitor's address on TCP ports (PROXY protocol v2; turn it on in the servers first)")
+	fl.BoolVar(&f.sticky, "sticky", false, "Keep a visitor on the same server, with a cookie (http and https ports)")
 	fl.StringVar(&f.check, "check", "", "Health check: tcp (default) or http")
 	fl.StringVar(&f.path, "check-path", "", "Path of an http check; sets --check http")
 	fl.IntVar(&f.interval, "check-interval", 0, "Seconds between two checks, 2-300 (default 2)")
@@ -460,6 +546,18 @@ func (f *loadBalancerPortFlags) listeners(cmd *cobra.Command, now []raff.LoadBal
 			}
 			if i := slices.IndexFunc(now, func(n raff.LoadBalancerListener) bool { return n.Port == l.Port }); i >= 0 {
 				kept := now[i]
+				if l.Protocol != nil && *l.Protocol != listenerProtocol(kept) {
+					const tcp, https = spec.LoadBalancerListenerProtocolTCP, spec.LoadBalancerListenerProtocolHTTPS
+					if from := listenerProtocol(kept); from == tcp && *l.Protocol == https || from == https && *l.Protocol == tcp {
+						kept.TargetPort = nil // it was for the other type: HTTPS was opened there, now they get plain HTTP
+					}
+					kept.Protocol = l.Protocol
+					if *l.Protocol == spec.LoadBalancerListenerProtocolTCP {
+						kept.Sticky, kept.Rules = nil, nil
+					} else {
+						kept.ProxyProtocol = nil // only TCP ports have it
+					}
+				}
 				if l.TargetPort != nil {
 					kept.TargetPort = l.TargetPort
 				}
@@ -469,8 +567,17 @@ func (f *loadBalancerPortFlags) listeners(cmd *cobra.Command, now []raff.LoadBal
 		}
 	}
 	set := cmd.Flags().Changed
+	tcp := func(l raff.LoadBalancerListener) bool {
+		return listenerProtocol(l) == spec.LoadBalancerListenerProtocolTCP
+	}
+	if f.sticky && !slices.ContainsFunc(out, func(l raff.LoadBalancerListener) bool { return !tcp(l) }) {
+		return nil, fmt.Errorf("--sticky needs a port with /http or /https")
+	}
 	for i := range out {
 		l := &out[i]
+		if set("sticky") && !tcp(*l) {
+			l.Sticky = raff.Bool(f.sticky)
+		}
 		if set("balance") {
 			b := spec.LoadBalancerListenerBalance(f.balance)
 			l.Balance = &b
@@ -536,10 +643,18 @@ func readListeners(file string) ([]raff.LoadBalancerListener, error) {
 	return out, nil
 }
 
-// parseListenerPort reads "443" or "443:8443".
+// parseListenerPort reads "443", "443:8443", "443/https" or "443:8080/https".
 func parseListenerPort(v string) (raff.LoadBalancerListener, error) {
 	var l raff.LoadBalancerListener
-	port, target, both := strings.Cut(v, ":")
+	numbers, kind, typed := strings.Cut(v, "/")
+	if typed {
+		p := spec.LoadBalancerListenerProtocol(strings.ToLower(kind))
+		if !p.Valid() {
+			return l, fmt.Errorf("--port %q: after the / comes tcp, http or https", v)
+		}
+		l.Protocol = &p
+	}
+	port, target, both := strings.Cut(numbers, ":")
 	n, err := strconv.Atoi(port)
 	if err == nil {
 		l.Port = n
@@ -737,6 +852,9 @@ func loadBalancerPorts(ls []raff.LoadBalancerListener) string {
 		if t := intValue(l.TargetPort); t != 0 && t != l.Port {
 			p += ":" + strconv.Itoa(t)
 		}
+		if kind := listenerProtocol(l); kind != spec.LoadBalancerListenerProtocolTCP {
+			p += "/" + string(kind)
+		}
 		out = append(out, p)
 	}
 	return strings.Join(out, ", ")
@@ -805,28 +923,87 @@ func printLoadBalancer(lb *raff.LoadBalancer) error {
 	output.PrintDetail(pairs)
 
 	fmt.Println("\nPorts:")
-	t := output.NewTable("PORT", "SERVER PORT", "BALANCE", "HEALTH CHECK", "PROXY PROTOCOL", "WHO MAY CONNECT")
+	t := output.NewTable("PORT", "TYPE", "SERVER PORT", "BALANCE", "HEALTH CHECK", "PROXY PROTOCOL", "SAME SERVER", "WHO MAY CONNECT")
+	rules := false
 	for _, l := range lb.Listeners {
-		t.AddRow(strconv.Itoa(l.Port), strconv.Itoa(intValue(l.TargetPort)), listenerBalance(l), listenerCheck(l),
-			onOff(l.ProxyProtocol), listenerAllow(l))
+		t.AddRow(strconv.Itoa(l.Port), string(listenerProtocol(l)), strconv.Itoa(intValue(l.TargetPort)), listenerBalance(l), listenerCheck(l),
+			onOff(l.ProxyProtocol), onOff(l.Sticky), listenerAllow(l))
+		rules = rules || len(listenerRules(l)) > 0
 	}
 	t.Flush()
+
+	if rules {
+		fmt.Println("\nRules (the first that fits wins):")
+		t = output.NewTable("PORT", "RULE", "DOMAIN", "PATH", "SERVER PORT", "SERVERS")
+		for _, l := range lb.Listeners {
+			for i, r := range listenerRules(l) {
+				servers := "the load balancer's"
+				if r.ServerIds != nil && len(*r.ServerIds) > 0 {
+					var ids []string
+					for _, id := range *r.ServerIds {
+						ids = append(ids, id.String())
+					}
+					servers = strings.Join(ids, ", ")
+				}
+				t.AddRow(strconv.Itoa(l.Port), strconv.Itoa(i+1), orAny(r.Domain), orAny(r.Path), strconv.Itoa(intValue(r.TargetPort)), servers)
+			}
+		}
+		t.Flush()
+	}
+
+	if lb.DomainStates != nil && len(*lb.DomainStates) > 0 {
+		fmt.Println("\nDomains:")
+		t = output.NewTable("DOMAIN", "CERTIFICATE", "UNTIL", "DETAIL")
+		for _, d := range *lb.DomainStates {
+			until := "-"
+			if d.ExpiresAt != nil {
+				until = d.ExpiresAt.UTC().Format(time.DateOnly)
+			}
+			t.AddRow(d.Domain, d.Status, until, raff.StringValue(d.Detail))
+		}
+		t.Flush()
+	}
 
 	fmt.Println("\nServers:")
 	if len(loadBalancerServers(lb)) == 0 {
 		fmt.Println("None. Visitors get no answer until you add one.")
 		return nil
 	}
-	t = output.NewTable("SERVER ID", "NAME", "PRIVATE ADDRESS", "PORT", "STATE", "REASON")
+	t = output.NewTable("SERVER ID", "NAME", "PRIVATE ADDRESS", "PORT", "SERVER PORT", "STATE", "REASON")
 	for _, s := range *lb.TargetStates {
 		id := ""
 		if s.ServerID != nil {
 			id = s.ServerID.String()
 		}
-		t.AddRow(id, raff.StringValue(s.Name), raff.StringValue(s.Address), strconv.Itoa(intValue(s.Port)), raff.StringValue(s.State), raff.StringValue(s.Reason))
+		port := strconv.Itoa(intValue(s.Port))
+		if n := intValue(s.Rule); n > 0 {
+			port += " rule " + strconv.Itoa(n)
+		}
+		t.AddRow(id, raff.StringValue(s.Name), raff.StringValue(s.Address), port, strconv.Itoa(intValue(s.TargetPort)), raff.StringValue(s.State), raff.StringValue(s.Reason))
 	}
 	t.Flush()
 	return nil
+}
+
+func listenerProtocol(l raff.LoadBalancerListener) spec.LoadBalancerListenerProtocol {
+	if l.Protocol == nil || *l.Protocol == "" {
+		return spec.LoadBalancerListenerProtocolTCP
+	}
+	return *l.Protocol
+}
+
+func listenerRules(l raff.LoadBalancerListener) []raff.LoadBalancerRule {
+	if l.Rules == nil {
+		return nil
+	}
+	return *l.Rules
+}
+
+func orAny(s *string) string {
+	if v := raff.StringValue(s); v != "" {
+		return v
+	}
+	return "any"
 }
 
 func listenerBalance(l raff.LoadBalancerListener) string {
