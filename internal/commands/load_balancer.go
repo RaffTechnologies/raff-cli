@@ -39,6 +39,7 @@ free certificate for each of your domains.`,
 	cmd.AddCommand(newLoadBalancerServersCmd("remove-server", "Stop sending visitors to servers"))
 	cmd.AddCommand(newLoadBalancerDomainsCmd("add-domain", "Get a free certificate for more domains"))
 	cmd.AddCommand(newLoadBalancerDomainsCmd("remove-domain", "Remove domains and their certificates"))
+	cmd.AddCommand(newLoadBalancerChangeIPCmd())
 	cmd.AddCommand(newLoadBalancerDeleteCmd())
 	return cmd
 }
@@ -108,7 +109,7 @@ func newLoadBalancerCreateCmd() *cobra.Command {
 	var (
 		name, vpcID, tagID, standby string
 		newVPC, newVPCCidr, size    string
-		region                      string
+		region, ipID                string
 		servers, domains            []string
 		ha, connect, wait           bool
 		ports                       loadBalancerPortFlags
@@ -131,7 +132,10 @@ or give them all in a file with --listeners-file. Rules by domain or path go in 
 An https port needs your domains, each with --domain. Point them at the address with an A record once
 it runs; ` + "`raff load-balancer get`" + ` shows how far each certificate is. Your servers get plain HTTP on
 port 80, or on the port you give: --port 443:8080/https. Port 80 opens by itself and sends visitors
-to HTTPS. If you open it yourself, write 80/http: the free certificate needs it.`,
+to HTTPS. If you open it yourself, write 80/http: the free certificate needs it.
+
+It gets a new address, or a free one you have reserved with --ip. When a server has the address you
+want, create it with a new one, test it, then use ` + "`raff load-balancer change-ip`" + `.`,
 		Example: `  raff load-balancer create --name shop-lb --vpc <vpc-id> --port 443/https \
     --domain example.com --domain www.example.com --server <server-id> --server <server-id> --wait
   raff load-balancer create --name shop-lb --vpc <vpc-id> --port 80 --port 443 \
@@ -170,6 +174,13 @@ to HTTPS. If you open it yourself, write 80/http: the free certificate needs it.
 			}
 			if region != "" {
 				req.Region = raff.String(region)
+			}
+			if ipID != "" {
+				ip, err := parseID("--ip", ipID)
+				if err != nil {
+					return err
+				}
+				req.IPID = &ip
 			}
 			if ha {
 				req.HaEnabled = raff.Bool(true)
@@ -213,6 +224,7 @@ to HTTPS. If you open it yourself, write 80/http: the free certificate needs it.
 	cmd.Flags().StringVar(&newVPC, "new-vpc", "", "Create a VPC with this name and put the servers in (instead of --vpc)")
 	cmd.Flags().StringVar(&newVPCCidr, "new-vpc-cidr", "", "Range of the new VPC, e.g. 10.20.0.0/24 (default a free one)")
 	cmd.Flags().StringVar(&region, "region", "", "Where it runs, e.g. us-east or eu-central (default where most of its servers are)")
+	cmd.Flags().StringVar(&ipID, "ip", "", "Start with this free reserved address (ID from `raff ip list`; default a new one)")
 	cmd.Flags().StringVar(&size, "size", "", "small (default), medium or large")
 	cmd.Flags().BoolVar(&ha, "ha", false, "Add a backup gateway that takes over when the first one stops")
 	cmd.Flags().BoolVar(&connect, "connect-servers", false, "Put servers that are outside the VPC into it")
@@ -452,11 +464,97 @@ func changedDomains(lb *raff.LoadBalancer, named []string, add bool) ([]string, 
 	return domains, nil
 }
 
+func newLoadBalancerChangeIPCmd() *cobra.Command {
+	var ipID, serverGets string
+	var force, wait bool
+	cmd := &cobra.Command{
+		Use:   "change-ip <load-balancer-id>",
+		Short: "Give a load balancer another address, also the one of a server",
+		Long: `Give a running load balancer another public IPv4 address of your account: a free reserved one, or
+the one a server has now. Domains that point to that server then reach the load balancer, with no DNS change.
+
+The server gets another public address, free, or none with --server-gets none (its VPC needs a Platform
+Router). Connect to it with the new address from then on: at the old one only the ports of the load
+balancer answer. Some visitors may wait up to 20 seconds while the address moves.
+
+If the load balancer cannot reach your servers from the new address, nothing changes.`,
+		Example: `  raff load-balancer change-ip <load-balancer-id> --ip <ip-id> --wait`,
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ip, err := parseID("--ip", ipID)
+			if err != nil {
+				return err
+			}
+			gets := spec.ChangeLoadBalancerIPRequestServerGets(strings.ReplaceAll(serverGets, "-", "_"))
+			if !gets.Valid() {
+				return fmt.Errorf("--server-gets is new-address or none")
+			}
+			req := &raff.ChangeLoadBalancerIPRequest{IPID: ip, ServerGets: &gets}
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			if !force {
+				lb, _, err := c.LoadBalancers.Get(context.Background(), args[0])
+				if err != nil {
+					return err
+				}
+				next, _, err := c.IPs.Get(context.Background(), ipID)
+				if err != nil {
+					return err
+				}
+				fmt.Print(changeIPQuestion(lb, next, serverGets == "none"))
+				var answer string
+				fmt.Scanln(&answer)
+				if !strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes") {
+					fmt.Println("Aborted.")
+					return nil
+				}
+			}
+			lb, _, err := c.LoadBalancers.ChangeIP(context.Background(), args[0], req)
+			if err != nil {
+				return err
+			}
+			if wait {
+				fmt.Fprintf(os.Stderr, "The address of %s changes, waiting until it is done...\n", lb.Name)
+				ctx, cancel := context.WithTimeout(context.Background(), loadBalancerWait)
+				defer cancel()
+				if lb, err = c.LoadBalancers.WaitForIP(ctx, args[0]); err != nil {
+					return err
+				}
+			}
+			return printLoadBalancer(lb)
+		},
+	}
+	cmd.Flags().StringVar(&ipID, "ip", "", "The address it gets (ID from `raff ip list`, required)")
+	cmd.Flags().StringVar(&serverGets, "server-gets", "new-address", "What a server that has the address gets: new-address or none")
+	cmd.Flags().BoolVar(&force, "force", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until it is done, the old connections too")
+	_ = cmd.MarkFlagRequired("ip")
+	return cmd
+}
+
+// changeIPQuestion says what stops before an address moves.
+func changeIPQuestion(lb *raff.LoadBalancer, next *raff.FloatingIP, none bool) string {
+	q := fmt.Sprintf("Give %s the address %s instead of %s?", lb.Name, next.IPAddress, orDash(lb.PublicIP))
+	if next.Status == spec.FloatingIPStatusInUse {
+		gets := "gets another address"
+		if none {
+			gets = "has no public address afterwards"
+		}
+		q += fmt.Sprintf(" The server that has %s %s, and some visitors may wait up to 20 seconds while it moves.", next.IPAddress, gets)
+	}
+	if lb.PublicIPReserved == nil || !*lb.PublicIPReserved {
+		q += fmt.Sprintf(" %s does not come back.", orDash(lb.PublicIP))
+	}
+	return q + " [y/N]: "
+}
+
 func newLoadBalancerDeleteCmd() *cobra.Command {
 	var force, wait bool
 	cmd := &cobra.Command{
 		Use:   "delete <load-balancer-id>",
-		Short: "Delete a load balancer; its address does not come back",
+		Short: "Delete a load balancer; its address does not come back unless you keep it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := newClient()
@@ -468,7 +566,11 @@ func newLoadBalancerDeleteCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				fmt.Printf("Delete %s? Its address %s stops answering and does not come back. [y/N]: ", lb.Name, orDash(lb.PublicIP))
+				after := "does not come back"
+				if lb.PublicIPReserved != nil && *lb.PublicIPReserved {
+					after = "stays in your account"
+				}
+				fmt.Printf("Delete %s? Its address %s stops answering and %s. [y/N]: ", lb.Name, orDash(lb.PublicIP), after)
 				var answer string
 				fmt.Scanln(&answer)
 				if !strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes") {
@@ -875,6 +977,29 @@ func finishLoadBalancer(c *raff.Client, lb *raff.LoadBalancer, wait bool) error 
 	return printLoadBalancer(lb)
 }
 
+// loadBalancerAddress says that it is kept, and where it is going.
+func loadBalancerAddress(lb *raff.LoadBalancer) string {
+	a := orDash(lb.PublicIP)
+	if lb.PublicIPReserved != nil && *lb.PublicIPReserved {
+		a += " (reserved)"
+	}
+	if c := lb.AddressChange; c != nil {
+		step := ""
+		if c.Step != nil {
+			step = string(*c.Step)
+		}
+		a = fmt.Sprintf("%s, changing from %s to %s: %s", a, raff.StringValue(c.OldAddress), raff.StringValue(c.Address), step)
+		if e := raff.StringValue(lb.AddressError); e != "" {
+			a += ". " + e
+		}
+		return a
+	}
+	if e := raff.StringValue(lb.AddressError); e != "" {
+		a += ". The last change was given up: " + e
+	}
+	return a
+}
+
 func printLoadBalancer(lb *raff.LoadBalancer) error {
 	if outputFormat() == output.FormatJSON {
 		data, _ := json.Marshal(lb)
@@ -897,7 +1022,7 @@ func printLoadBalancer(lb *raff.LoadBalancer) error {
 		{"ID", lb.ID.String()},
 		{"Name", lb.Name},
 		{"Status", status},
-		{"Address", orDash(lb.PublicIP)},
+		{"Address", loadBalancerAddress(lb)},
 		{"VPC", fmt.Sprintf("%s (%s)", raff.StringValue(lb.VpcName), lb.VpcID)},
 		{"Region", lb.Region},
 		{"Size", loadBalancerSizeName(lb.Size, lb.HaEnabled)},

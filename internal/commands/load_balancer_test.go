@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	raff "github.com/rafftechnologies/raff-go"
+	"github.com/rafftechnologies/raff-go/spec"
 	"github.com/spf13/cobra"
 )
 
@@ -392,5 +393,48 @@ func TestLoadBalancerListenersFile(t *testing.T) {
 func TestLoadBalancerDelete(t *testing.T) {
 	if _, sent, err := runLB(t, lbNow, "delete", lbID, "--force"); err != nil || !strings.HasPrefix(sent, "DELETE") {
 		t.Errorf("%v %s", err, sent)
+	}
+}
+
+func TestLoadBalancerChangeIP(t *testing.T) {
+	const ip = "7c0b6a0e-0a53-4b0e-8d53-0d9f0a3c1b77"
+	_, sent, err := runLBCmd(t, newLoadBalancerChangeIPCmd(), lbNow, lbID, "--ip", ip, "--force")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(sent) != `POST {"ip_id":"`+ip+`","server_gets":"new_address"}` {
+		t.Errorf("sent %s", sent)
+	}
+	if _, _, err := runLBCmd(t, newLoadBalancerChangeIPCmd(), lbNow, lbID, "--ip", ip, "--server-gets", "old", "--force"); err == nil {
+		t.Error("--server-gets old was taken")
+	}
+}
+
+func TestChangeIPQuestion(t *testing.T) {
+	lb := &raff.LoadBalancer{Name: "shop-lb", PublicIP: "203.0.113.24"}
+	q := changeIPQuestion(lb, &raff.FloatingIP{IPAddress: "203.0.113.42", Status: spec.FloatingIPStatusInUse}, false)
+	if q != "Give shop-lb the address 203.0.113.42 instead of 203.0.113.24? The server that has 203.0.113.42 gets another address, and some visitors may wait up to 20 seconds while it moves. 203.0.113.24 does not come back. [y/N]: " {
+		t.Error(q)
+	}
+	lb.PublicIPReserved = raff.Bool(true)
+	if q := changeIPQuestion(lb, &raff.FloatingIP{IPAddress: "203.0.113.42", Status: spec.FloatingIPStatusFree}, false); q != "Give shop-lb the address 203.0.113.42 instead of 203.0.113.24? [y/N]: " {
+		t.Error(q)
+	}
+}
+
+func TestLoadBalancerAddress(t *testing.T) {
+	step := spec.LoadBalancerAddressChangeStep("moving")
+	for want, lb := range map[string]*raff.LoadBalancer{
+		"203.0.113.24":            {PublicIP: "203.0.113.24"},
+		"203.0.113.24 (reserved)": {PublicIP: "203.0.113.24", PublicIPReserved: raff.Bool(true)},
+		"203.0.113.24, changing from 203.0.113.24 to 203.0.113.42: moving": {PublicIP: "203.0.113.24",
+			AddressChange: &raff.LoadBalancerAddressChange{OldAddress: raff.String("203.0.113.24"), Address: raff.String("203.0.113.42"), Step: &step}},
+		"203.0.113.24, changing from 203.0.113.24 to 203.0.113.42: moving. None is free.": {PublicIP: "203.0.113.24", AddressError: raff.String("None is free."),
+			AddressChange: &raff.LoadBalancerAddressChange{OldAddress: raff.String("203.0.113.24"), Address: raff.String("203.0.113.42"), Step: &step}},
+		"203.0.113.24. The last change was given up: Not in time.": {PublicIP: "203.0.113.24", AddressError: raff.String("Not in time.")},
+	} {
+		if got := loadBalancerAddress(lb); got != want {
+			t.Errorf("%q, not %q", got, want)
+		}
 	}
 }

@@ -21,6 +21,8 @@ github.com/rafftechnologies/raff-go v0.9.3 h1:O0hH/2eYMH2dFCxnURfpokb7isjS89Wau0
 github.com/rafftechnologies/raff-go v0.9.3/go.mod h1:2jrdBORNU4vgjamAkKr5RALA2nGwlmo72LGsc1avht4=
 github.com/rafftechnologies/raff-go v0.9.4 h1:otWHzmR0JIvGQTDkv+DKTCNfIgCPFPvJ90V471UshFA=
 github.com/rafftechnologies/raff-go v0.9.4/go.mod h1:2jrdBORNU4vgjamAkKr5RALA2nGwlmo72LGsc1avht4=
+github.com/rafftechnologies/raff-go v0.9.5 h1:QVoD+XqYJYgUjrFe81b+13RvsF8K71Ja+cHXOS1SXGk=
+github.com/rafftechnologies/raff-go v0.9.5/go.mod h1:2jrdBORNU4vgjamAkKr5RALA2nGwlmo72LGsc1avht4=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
 github.com/spf13/cobra v1.9.1 h1:CXSaggrXdbHK9CF+8ywj8Amf7PBRmPCOJugH954Nnlo=
 github.com/spf13/cobra v1.9.1/go.mod h1:nDyEzZ8ogv936Cinf6g1RU9MRY64Ir93oCnqb9wxYW0=

@@ -21,6 +21,7 @@ func newIPCmd() *cobra.Command {
 	cmd.AddCommand(newIPListCmd())
 	cmd.AddCommand(newIPGetCmd())
 	cmd.AddCommand(newIPReserveCmd())
+	cmd.AddCommand(newIPKeepCmd())
 	cmd.AddCommand(newIPReleaseCmd())
 	cmd.AddCommand(newIPChangeCmd())
 	return cmd
@@ -148,17 +149,48 @@ hourly with no upfront charge.`,
 	return cmd
 }
 
+func newIPKeepCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "keep <ip-id>",
+		Short: "Reserve the address a server or a load balancer has now",
+		Long: `Reserve the IPv4 address a server or a load balancer has now. Nothing changes for its visitors, and
+the address stays in your account when you delete the server or the load balancer.
+
+It costs the same as every reserved IP, from now on. See ` + "`raff pricing ip`" + `.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			ip, _, err := c.IPs.Keep(context.Background(), args[0])
+			if err != nil {
+				return err
+			}
+			if outputFormat() == output.FormatJSON {
+				data, _ := json.Marshal(ip)
+				output.PrintJSON(data)
+				return nil
+			}
+			fmt.Println("IP reserved. It stays in your account when you delete what has it.")
+			printIPDetail(ip)
+			return nil
+		},
+	}
+}
+
 func newIPReleaseCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "release <ip-id>",
 		Short: "Release a reserved IP",
-		Long: `Release a reserved IP back to the pool.
+		Long: `End the reservation of an IP. A free one goes back to the pool. One that a load balancer has, or that
+is the first address of a server, stays in use there and goes away with it.
 
 Subscription IPs: remaining prepaid time is refunded pro-rata to your account
 balance (hourly precision). PAYG IPs: hourly usage simply stops.
 
-The IP must be detached from any VM first (raff vm ip detach <vm-id> --nic-id N).`,
+The second to fourth address of a server must be detached first (raff vm ip detach <vm-id> --nic-id N).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := newClient()
